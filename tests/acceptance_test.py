@@ -2,6 +2,7 @@
 """填报系统（192.168.1.14:8763）验收测试：覆盖本次修复的 5 个问题。"""
 import json
 import time
+from calendar import monthrange
 from datetime import datetime, timedelta
 
 import requests
@@ -40,18 +41,24 @@ def call(method, path, token=None, params=None, data=None, json_body=None, timeo
 
 def main():
     stamp = time.strftime("%H%M%S")
+    today = datetime.now()
+    period = today.strftime("%Y-%m")
+    month_end = today.replace(day=monthrange(today.year, today.month)[1], hour=23, minute=59, second=59)
+    fill_deadline = month_end.strftime("%Y-%m-%d %H:%M:%S")
+    audit_deadline = (month_end + timedelta(days=5)).strftime("%Y-%m-%d %H:%M:%S")
+    fill_user_id = int(os.environ.get("REPORT_FILL_USER_ID", "2"))
+    datasource_name = f"QA-{stamp}"
     admin = login("admin", os.environ.get("REPORT_ADMIN_PWD", "Admin@2026"))
     user = login("user", os.environ.get("REPORT_USER_PWD", "User@2026"))
     check("登录 admin/user", True)
 
     # ---------- 0. 数据源 ----------
     st, body = call("POST", "/datasource", admin, json_body={
-        "dsName": "本地MySQL(验收)", "dsType": "MYSQL", "ip": "127.0.0.1", "port": 3306,
-        "dbName": "report_target", "username": "report", "password": __import__("os").environ.get("REPORT_TARGET_PWD", "RptLan2026x7Qm9"), "status": 1})
+        "dsName": datasource_name, "dsType": "MYSQL", "ip": "127.0.0.1", "port": int(os.environ.get("REPORT_TEST_DB_PORT", "3306")),
+        "dbName": "report_target", "username": "report", "password": os.environ["REPORT_TEST_DB_PASSWORD"]})
     check("创建数据源", body.get("code") == 200, body.get("msg"))
     st, body = call("GET", "/datasource/list", admin)
-    ds_id = (body.get("data") or [{}])[-1].get("id")
-    ds_id = body["data"][-1]["id"] if body.get("data") else None
+    ds_id = next(d["id"] for d in body["data"] if d["dsName"] == datasource_name)
 
     # ---------- 1. 周期枚举：模板按「月报(3)」创建 ----------
     tpl_code = f"ACC-{stamp}"
@@ -87,8 +94,8 @@ def main():
 
     # ---------- 3. 任务 ----------
     st, body = call("POST", "/task", admin, json_body={
-        "taskName": f"验收任务-{stamp}", "templateId": tpl_id, "belongTime": "2026-10",
-        "fillDeadline": "2026-10-31 23:59:59", "auditDeadline": "2026-11-05 23:59:59"})
+        "taskName": f"验收任务-{stamp}", "templateId": tpl_id, "belongTime": period,
+        "fillDeadline": fill_deadline, "auditDeadline": audit_deadline})
     check("创建任务", body.get("code") == 200, body.get("msg"))
     st, body = call("GET", "/task/page", admin, params={"page": 1, "pageSize": 5, "taskName": f"验收任务-{stamp}"})
     task = (body.get("data") or {}).get("list", [{}])[0]
@@ -105,13 +112,13 @@ def main():
 
     st, body = call("PUT", f"/task/{task_id}/publish", admin)
     check("发布任务", body.get("code") == 200, body.get("msg"))
-    st, body = call("POST", f"/task/{task_id}/assign", admin, params={"assignType": "FILL", "userIds": 2})
+    st, body = call("POST", f"/task/{task_id}/assign", admin, params={"assignType": "FILL", "userIds": fill_user_id})
     check("分派填报人", body.get("code") == 200, body.get("msg"))
     st, body = call("POST", f"/task/{task_id}/assign", admin, params={"assignType": "AUDIT", "userIds": 1})
     check("分派审核人", body.get("code") == 200, body.get("msg"))
 
     # ---------- 4. 填报 ----------
-    payload = json.dumps({"revenue": "88888.66", "fill_date": "2026-10-24", "remark": "验收-保留"})
+    payload = json.dumps({"revenue": "88888.66", "fill_date": today.date().isoformat(), "remark": "验收-保留"})
     st, body = call("POST", "/fill/save", user, data={"taskId": task_id, "dataJson": payload})
     check("保存草稿", body.get("code") == 200, body.get("msg"))
     st, body = call("POST", "/fill/submit", user, data={"taskId": task_id, "dataJson": payload})
@@ -161,13 +168,13 @@ def main():
 
     # ---------- 8. 未审核不能入库 ----------
     st, body = call("POST", "/task", admin, json_body={
-        "taskName": f"验收任务2-{stamp}", "templateId": tpl_id, "belongTime": "2026-10",
-        "fillDeadline": "2026-10-31 23:59:59"})
+        "taskName": f"验收任务2-{stamp}", "templateId": tpl_id, "belongTime": period,
+        "fillDeadline": fill_deadline})
     st, body = call("GET", "/task/page", admin, params={"page": 1, "pageSize": 5, "taskName": f"验收任务2-{stamp}"})
     task2 = (body.get("data") or {}).get("list", [{}])[0]
     task2_id = task2.get("id")
     call("PUT", f"/task/{task2_id}/publish", admin)
-    call("POST", f"/task/{task2_id}/assign", admin, params={"assignType": "FILL", "userIds": 2})
+    call("POST", f"/task/{task2_id}/assign", admin, params={"assignType": "FILL", "userIds": fill_user_id})
     call("POST", "/fill/save", user, data={"taskId": task2_id, "dataJson": payload})
     call("POST", "/fill/submit", user, data={"taskId": task2_id, "dataJson": payload})
     st, body = call("POST", f"/fill/{task2_id}/commit", admin)
@@ -199,10 +206,10 @@ def main():
     st, body = call("GET", f"/task/{task_id}/children", admin)
     children = body.get("data") or []
     belong = [c.get("belongTime") for c in children]
-    check("月报子任务属期为 2026-10（非日报日期）",
+    check(f"月报子任务属期为 {period}",
           len(children) > 0 and all(b and len(str(b)) == 7 for b in belong), belong)
     check("月报子任务截止日为月末",
-          all(str(c.get("fillDeadline", "")).startswith("2026-10-31") for c in children),
+          all(str(c.get("fillDeadline", "")).startswith(month_end.date().isoformat()) for c in children),
           [c.get("fillDeadline") for c in children])
     st, body = call("POST", "/task/generate-periodic", admin, params={"parentTaskId": task_id})
     check("重复生成被去重", (body.get("data") or {}).get("createdCount", 0) == 0,
@@ -222,4 +229,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(0 if main() else 1)

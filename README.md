@@ -122,7 +122,7 @@ report/
 └── README.md
 ```
 
-生产构建入口为 `frontend2/`（旧版 umi 前端已移除）。交付文档见 `docs/交付物/`。
+生产构建入口为 `frontend2/`（旧版 umi 前端已移除）。交付文档见 `docs/交付物/`。业务操作见[数据填报系统操作手册](docs/交付物/操作手册-正式版.md)。
 
 ## 环境要求
 
@@ -185,7 +185,7 @@ CREATE DATABASE report_system
   COLLATE utf8mb4_unicode_ci;
 ```
 
-按实际版本执行 `docs/` 下的建表和升级脚本。升级已有环境前必须备份数据库。
+按实际版本执行 `docs/` 下的建表和升级脚本。升级已有环境前必须备份数据库，并在当前填报库执行 `docs/report_2.3_template_field_scale.sql` 补齐模板字段的小数位列。
 
 ### 2. 启动后端
 
@@ -298,7 +298,7 @@ server {
 ```
 
 脚本流程：拉取指定提交 → `mvn package` + `npm run build` → 生成 `BUILD_INFO.txt`（含 jar sha256）
-→ scp 上传 → 备份旧包为 `report-api.prev.jar` → 切换重启 → 健康检查（失败自动回滚）
+→ scp 上传 → 备份上一版后端、前端和构建信息到 `.release-prev/` → 切换重启 → 健康检查（失败自动回滚）
 → 校验远端与本地 sha256 一致。
 
 环境变量可覆盖目标机与端口：`TARGET_HOST`、`TARGET_USER`、`APP_DIR`（默认 `/opt/report`）、

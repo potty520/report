@@ -193,6 +193,7 @@ CREATE TABLE rpt_template_field (
     field_code      VARCHAR(64)   NOT NULL COMMENT '字段编码',
     field_type      VARCHAR(16)   DEFAULT 'VARCHAR' COMMENT '字段类型',
     field_length    INT           DEFAULT 255 COMMENT '字段长度',
+    field_scale     INT           DEFAULT NULL COMMENT '小数位数',
     is_required     TINYINT       DEFAULT 0  COMMENT '是否必填 (1=是 0=否)',
     is_key          TINYINT       DEFAULT 0  COMMENT '是否主键 (1=是 0=否)',
     excel_column    VARCHAR(8)    DEFAULT '' COMMENT 'Excel列号 (A/B/C...)',

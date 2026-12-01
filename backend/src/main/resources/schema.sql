@@ -1,4 +1,4 @@
--- H2 Schema for Report System
+-- MySQL schema reference for a new database
 
 CREATE TABLE IF NOT EXISTS sys_dept (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -24,9 +24,9 @@ CREATE TABLE IF NOT EXISTS sys_user (
     status TINYINT DEFAULT 1,
     user_type TINYINT DEFAULT 2,
     create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    update_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    update_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_username (username)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uk_username ON sys_user(username);
 
 CREATE TABLE IF NOT EXISTS sys_role (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -128,7 +128,7 @@ CREATE TABLE IF NOT EXISTS rpt_template (
     update_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     -- 物化状态：0未物化 1已建表
     materialized TINYINT DEFAULT 0,
-    materialized_time TIMESTAMP
+    materialized_time TIMESTAMP NULL DEFAULT NULL
 );
 
 CREATE TABLE IF NOT EXISTS rpt_template_field (
@@ -138,6 +138,7 @@ CREATE TABLE IF NOT EXISTS rpt_template_field (
     field_code VARCHAR(64) NOT NULL,
     field_type VARCHAR(16) DEFAULT 'VARCHAR',
     field_length INT DEFAULT 255,
+    field_scale INT DEFAULT NULL,
     is_required TINYINT DEFAULT 0,
     is_key TINYINT DEFAULT 0,
     excel_column VARCHAR(8) DEFAULT '',
@@ -154,23 +155,24 @@ CREATE TABLE IF NOT EXISTS rpt_task (
     belong_time VARCHAR(32) DEFAULT '',
     filling_cycle TINYINT NOT NULL,
     status TINYINT DEFAULT 0,
-    fill_deadline TIMESTAMP,
-    audit_deadline TIMESTAMP,
+    fill_deadline TIMESTAMP NULL DEFAULT NULL,
+    audit_deadline TIMESTAMP NULL DEFAULT NULL,
     create_by BIGINT,
     create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     update_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     -- 双通道审核与补正相关（原先只在生产库有，H2/纯净库缺列会导致代码报错）
     dept_audit_status TINYINT DEFAULT 0,
     dept_audit_user_id BIGINT,
-    dept_audit_time TIMESTAMP,
+    dept_audit_time TIMESTAMP NULL DEFAULT NULL,
     task_audit_status TINYINT DEFAULT 0,
     task_audit_user_id BIGINT,
-    task_audit_time TIMESTAMP,
+    task_audit_time TIMESTAMP NULL DEFAULT NULL,
     correct_status TINYINT DEFAULT 0,
     correct_way TINYINT,
     -- 周期任务：子任务指向父任务，generate_batch 记录生成批次
     parent_task_id BIGINT,
-    generate_batch VARCHAR(32) DEFAULT ''
+    generate_batch VARCHAR(32) DEFAULT '',
+    UNIQUE KEY uk_periodic (parent_task_id, belong_time, dept_id)
 );
 
 CREATE TABLE IF NOT EXISTS rpt_task_assign (
@@ -180,7 +182,11 @@ CREATE TABLE IF NOT EXISTS rpt_task_assign (
     user_id BIGINT,
     assign_type VARCHAR(8) DEFAULT 'FILL',
     status TINYINT DEFAULT 0,
-    create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_task_assign_task_id (task_id),
+    KEY idx_task_assign_dept_id (dept_id),
+    KEY idx_task_assign_user_id (user_id),
+    UNIQUE KEY uk_task_assign (task_id, assign_type, user_id)
 );
 
 CREATE TABLE IF NOT EXISTS rpt_task_data (
@@ -193,30 +199,35 @@ CREATE TABLE IF NOT EXISTS rpt_task_data (
     file_url VARCHAR(256) DEFAULT '',
     file_name VARCHAR(128) DEFAULT '',
     status TINYINT DEFAULT 0,
-    submit_time TIMESTAMP,
+    submit_time TIMESTAMP NULL DEFAULT NULL,
     audit_status TINYINT DEFAULT 0,
     audit_comment VARCHAR(256) DEFAULT '',
     audit_user_id BIGINT,
-    audit_time TIMESTAMP,
+    audit_time TIMESTAMP NULL DEFAULT NULL,
     -- 入库（物化表写入）状态：0未入库 1成功 2失败
     inbound_status TINYINT DEFAULT 0,
-    inbound_time TIMESTAMP,
+    inbound_time TIMESTAMP NULL DEFAULT NULL,
     inbound_rows INT DEFAULT 0,
     error_msg VARCHAR(1000) DEFAULT '',
     -- 双通道审核（部门 / 任务方）
     dept_audit_status TINYINT DEFAULT 0,
     dept_audit_user_id BIGINT,
-    dept_audit_time TIMESTAMP,
+    dept_audit_time TIMESTAMP NULL DEFAULT NULL,
     dept_audit_comment VARCHAR(512) DEFAULT '',
     task_audit_status TINYINT DEFAULT 0,
     task_audit_user_id BIGINT,
-    task_audit_time TIMESTAMP,
+    task_audit_time TIMESTAMP NULL DEFAULT NULL,
     task_audit_comment VARCHAR(512) DEFAULT '',
     -- 补正
     correct_status TINYINT DEFAULT 0,
     correct_way TINYINT,
     correct_comment VARCHAR(512) DEFAULT '',
-    create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_task_data_task_id (task_id),
+    KEY idx_task_data_task_status (task_id, status),
+    KEY idx_task_data_fill_user (fill_user_id),
+    KEY idx_task_data_dept_id (dept_id),
+    UNIQUE KEY uk_task_data_user (task_id, fill_user_id)
 );
 
 CREATE TABLE IF NOT EXISTS rpt_data_apply (
@@ -231,7 +242,9 @@ CREATE TABLE IF NOT EXISTS rpt_data_apply (
     auditor_id BIGINT,
     audit_comment VARCHAR(256) DEFAULT '',
     create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    audit_time TIMESTAMP
+    audit_time TIMESTAMP NULL DEFAULT NULL,
+    KEY idx_data_apply_task_id (task_id),
+    KEY idx_data_apply_applicant (applicant_id)
 );
 
 -- ============================================================
@@ -253,7 +266,9 @@ CREATE TABLE IF NOT EXISTS rpt_file (
     md5 VARCHAR(64) DEFAULT '',
     upload_by BIGINT,
     deleted TINYINT DEFAULT 0,
-    create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_file_task_id (task_id),
+    KEY idx_file_md5 (md5)
 );
 
 -- ============================================================
@@ -264,20 +279,7 @@ CREATE TABLE IF NOT EXISTS rpt_file (
 --       没有建索引。审核链路里 AuthzService.assertCanAudit() 每次都要按 task_id 查分派记录，
 --       数据量上来后是全表扫描，多个这样的查询叠加就把单次审核拖到几十秒。
 --
--- 注：H2 / MySQL 8 均支持 CREATE INDEX IF NOT EXISTS 语义（H2 原生支持；
---     MySQL 8.0 不支持该关键字时会报错，生产库请改用 script/ 下的迁移脚本执行）。
--- ============================================================
-CREATE INDEX IF NOT EXISTS idx_task_assign_task_id ON rpt_task_assign(task_id);
-CREATE INDEX IF NOT EXISTS idx_task_assign_dept_id ON rpt_task_assign(dept_id);
-CREATE INDEX IF NOT EXISTS idx_task_assign_user_id ON rpt_task_assign(user_id);
-CREATE INDEX IF NOT EXISTS idx_task_data_task_id ON rpt_task_data(task_id);
-CREATE INDEX IF NOT EXISTS idx_task_data_task_status ON rpt_task_data(task_id, status);
-CREATE INDEX IF NOT EXISTS idx_task_data_fill_user ON rpt_task_data(fill_user_id);
-CREATE INDEX IF NOT EXISTS idx_task_data_dept_id ON rpt_task_data(dept_id);
-CREATE INDEX IF NOT EXISTS idx_data_apply_task_id ON rpt_data_apply(task_id);
-CREATE INDEX IF NOT EXISTS idx_data_apply_applicant ON rpt_data_apply(applicant_id);
-CREATE INDEX IF NOT EXISTS idx_file_task_id ON rpt_file(task_id);
-CREATE INDEX IF NOT EXISTS idx_file_md5 ON rpt_file(md5);
+-- 索引在各表的 CREATE TABLE 语句内定义。
 
 -- 注意：rpt_task_process（流转轨迹表）由业务侧首次写入时创建，不在本 schema 内，
 -- 因此这里不在 schema.sql 里为它建索引；生产库请用下面的语句手动补：
@@ -299,10 +301,7 @@ CREATE INDEX IF NOT EXISTS idx_file_md5 ON rpt_file(md5);
 --     SELECT parent_task_id, belong_time, dept_id, COUNT(*) FROM rpt_task
 --       WHERE parent_task_id IS NOT NULL GROUP BY 1,2,3 HAVING COUNT(*)>1;
 -- ============================================================
-CREATE UNIQUE INDEX IF NOT EXISTS uk_task_data_user ON rpt_task_data(task_id, fill_user_id);
-CREATE UNIQUE INDEX IF NOT EXISTS uk_task_assign ON rpt_task_assign(task_id, assign_type, user_id);
 -- 注意：MySQL 唯一索引允许多个 NULL，普通任务（parent_task_id 为 NULL）不受影响
-CREATE UNIQUE INDEX IF NOT EXISTS uk_periodic ON rpt_task(parent_task_id, belong_time, dept_id);
 
 -- ============================================================
 -- >>> AUTO-GENERATED: MISSING TABLES
@@ -321,9 +320,9 @@ CREATE TABLE IF NOT EXISTS rpt_task_process (
   operator_name varchar(32) DEFAULT '',
   comment varchar(512) DEFAULT '',
   create_time datetime DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (id)
+  PRIMARY KEY (id),
+    KEY idx_process_task (task_id)
 );
-CREATE INDEX IF NOT EXISTS idx_process_task ON rpt_task_process(task_id);
 
 CREATE TABLE IF NOT EXISTS rpt_correct_task (
   id bigint NOT NULL AUTO_INCREMENT,
@@ -335,9 +334,9 @@ CREATE TABLE IF NOT EXISTS rpt_correct_task (
   close_time datetime DEFAULT NULL,
   status tinyint DEFAULT '1',
   comment varchar(512) DEFAULT '',
-  PRIMARY KEY (id)
+  PRIMARY KEY (id),
+    KEY idx_correct_task (task_id)
 );
-CREATE INDEX IF NOT EXISTS idx_correct_task ON rpt_correct_task(task_id);
 
 CREATE TABLE IF NOT EXISTS rpt_schedule_log (
   id bigint NOT NULL AUTO_INCREMENT,
@@ -364,12 +363,12 @@ CREATE TABLE IF NOT EXISTS rpt_oper_log (
   status tinyint DEFAULT '1',
   error_msg varchar(1000) DEFAULT '',
   create_time datetime DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (id)
+  PRIMARY KEY (id),
+    KEY idx_log_user (user_id),
+    KEY idx_log_time (create_time),
+    KEY idx_log_module (module),
+    KEY idx_log_action (action)
 );
-CREATE INDEX IF NOT EXISTS idx_log_user ON rpt_oper_log(user_id);
-CREATE INDEX IF NOT EXISTS idx_log_time ON rpt_oper_log(create_time);
-CREATE INDEX IF NOT EXISTS idx_log_module ON rpt_oper_log(module);
-CREATE INDEX IF NOT EXISTS idx_log_action ON rpt_oper_log(action);
 
 CREATE TABLE IF NOT EXISTS rpt_quality_report (
   id bigint NOT NULL AUTO_INCREMENT,
@@ -384,9 +383,9 @@ CREATE TABLE IF NOT EXISTS rpt_quality_report (
   create_by bigint DEFAULT NULL,
   create_time datetime DEFAULT CURRENT_TIMESTAMP,
   update_time datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  PRIMARY KEY (id)
+  PRIMARY KEY (id),
+    KEY uk_quality_task_data (task_data_id)
 );
-CREATE INDEX IF NOT EXISTS uk_quality_task_data ON rpt_quality_report(task_data_id);
 
 CREATE TABLE IF NOT EXISTS rpt_sms_log (
   id bigint NOT NULL AUTO_INCREMENT,
@@ -401,10 +400,10 @@ CREATE TABLE IF NOT EXISTS rpt_sms_log (
   message varchar(500) DEFAULT NULL,
   content varchar(500) DEFAULT NULL,
   create_time datetime DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (id)
+  PRIMARY KEY (id),
+    KEY idx_sms_log_task (task_id),
+    KEY idx_sms_log_user (user_id)
 );
-CREATE INDEX IF NOT EXISTS idx_sms_log_task ON rpt_sms_log(task_id);
-CREATE INDEX IF NOT EXISTS idx_sms_log_user ON rpt_sms_log(user_id);
 
 CREATE TABLE IF NOT EXISTS rpt_volume_file (
   id bigint NOT NULL AUTO_INCREMENT,
@@ -414,10 +413,10 @@ CREATE TABLE IF NOT EXISTS rpt_volume_file (
   task_id bigint DEFAULT NULL,
   create_by bigint DEFAULT NULL,
   create_time datetime DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (id)
+  PRIMARY KEY (id),
+    KEY uk_volume_group_index (group_key,volume_index),
+    KEY idx_volume_task (task_id)
 );
-CREATE INDEX IF NOT EXISTS uk_volume_group_index ON rpt_volume_file(group_key,volume_index);
-CREATE INDEX IF NOT EXISTS idx_volume_task ON rpt_volume_file(task_id);
 
 CREATE TABLE IF NOT EXISTS rpt_statistics_rule (
   id bigint NOT NULL AUTO_INCREMENT,
@@ -429,9 +428,9 @@ CREATE TABLE IF NOT EXISTS rpt_statistics_rule (
   remark varchar(500) DEFAULT NULL,
   create_time datetime DEFAULT CURRENT_TIMESTAMP,
   update_time datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  PRIMARY KEY (id)
+  PRIMARY KEY (id),
+    KEY uk_statistics_rule_code (rule_code)
 );
-CREATE INDEX IF NOT EXISTS uk_statistics_rule_code ON rpt_statistics_rule(rule_code);
 
 CREATE TABLE IF NOT EXISTS rpt_template_auth (
   id bigint NOT NULL AUTO_INCREMENT,
@@ -440,10 +439,10 @@ CREATE TABLE IF NOT EXISTS rpt_template_auth (
   target_id bigint NOT NULL,
   create_by bigint DEFAULT NULL,
   create_time datetime DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (id)
+  PRIMARY KEY (id),
+    KEY uk_template_auth (template_id,auth_type,target_id),
+    KEY idx_template_auth_target (auth_type,target_id)
 );
-CREATE INDEX IF NOT EXISTS uk_template_auth ON rpt_template_auth(template_id,auth_type,target_id);
-CREATE INDEX IF NOT EXISTS idx_template_auth_target ON rpt_template_auth(auth_type,target_id);
 
 CREATE TABLE IF NOT EXISTS rpt_online_user (
   id bigint NOT NULL AUTO_INCREMENT,
@@ -457,10 +456,10 @@ CREATE TABLE IF NOT EXISTS rpt_online_user (
   status tinyint DEFAULT '1',
   offline_reason varchar(200) DEFAULT NULL,
   offline_time datetime DEFAULT NULL,
-  PRIMARY KEY (id)
+  PRIMARY KEY (id),
+    KEY idx_online_user (user_id,status),
+    KEY idx_online_session (session_id)
 );
-CREATE INDEX IF NOT EXISTS idx_online_user ON rpt_online_user(user_id,status);
-CREATE INDEX IF NOT EXISTS idx_online_session ON rpt_online_user(session_id);
 
 -- 定时任务跨实例互斥锁（ScheduleLockService 使用）
 -- 唯一键 job_name 用于 INSERT 抢占式加锁；locked_at 用于判定崩溃残留锁（默认 30 分钟超时）

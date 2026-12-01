@@ -50,7 +50,7 @@ die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 
 # ---------------------------------------------------------------- 0. 环境检查
 log "检查构建环境"
-for c in git mvn node npm tar ssh scp; do
+for c in git java mvn node npm tar ssh scp curl; do
   command -v "$c" >/dev/null 2>&1 || die "缺少命令: $c"
 done
 JAVA_VER="$(java -version 2>&1 | head -1)"
@@ -73,8 +73,8 @@ COMMIT_FULL="$(git rev-parse HEAD)"
 echo "    提交: $COMMIT  $(git log -1 --pretty=%s)"
 
 # ---------------------------------------------------------------- 2. 构建
-log "构建后端（跳过测试；测试请单独执行 mvn test）"
-( cd backend && mvn -B -DskipTests clean package )
+log "测试并构建后端"
+( cd backend && mvn -B clean package )
 JAR="backend/target/report-system-1.0.0.jar"
 [[ -f "$JAR" ]] || die "后端产物不存在：$JAR"
 
@@ -117,19 +117,55 @@ EOF
 
 ( cd frontend2/dist && tar -czf "$TMP/dist.tar.gz" . )
 
-cat > "$TMP/remote_deploy.sh" <<EOF
+cat > "$TMP/remote_deploy.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$APP_DIR"
-if [ -f report-api.jar ]; then
-  cp -f report-api.jar report-api.prev.jar
+cd "$1"
+service=$2
+owner=$3
+
+restore() {
+  test -d .release-prev || return 1
+  for artifact in report-api.jar BUILD_INFO.txt static; do
+    rm -rf -- "$artifact" || return 1
+    if [[ -e ".release-prev/$artifact" ]]; then
+      cp -a -- ".release-prev/$artifact" "$artifact" || return 1
+    fi
+  done
+  if [[ -f report-api.jar ]]; then
+    systemctl restart "$service"
+  else
+    systemctl stop "$service"
+  fi
+}
+
+if [[ ${4:-} == rollback ]]; then
+  restore
+  exit
 fi
-install -m 644 -o "$TARGET_USER" -g "$TARGET_USER" /tmp/report-api.jar "$APP_DIR/report-api.jar"
-install -m 644 /tmp/BUILD_INFO.txt "$APP_DIR/BUILD_INFO.txt"
-rm -rf "$APP_DIR/static"/*
-tar -xzf /tmp/report-dist.tar.gz -C "$APP_DIR/static"
-chown -R "$TARGET_USER:$TARGET_USER" "$APP_DIR/static"
-systemctl restart "$SERVICE"
+
+stage=$(mktemp -d .release-stage.XXXXXX)
+trap 'rm -rf -- "$stage"' EXIT
+mkdir "$stage/static" "$stage/previous"
+install -m 644 -o "$owner" -g "$owner" /tmp/report-api.jar "$stage/report-api.jar"
+install -m 644 /tmp/BUILD_INFO.txt "$stage/BUILD_INFO.txt"
+tar -xzf /tmp/report-dist.tar.gz -C "$stage/static"
+test -f "$stage/static/index.html"
+chown -R "$owner:$owner" "$stage/static"
+
+for artifact in report-api.jar BUILD_INFO.txt static; do
+  if [[ -e "$artifact" ]]; then
+    cp -a -- "$artifact" "$stage/previous/$artifact"
+  fi
+done
+rm -rf -- .release-prev
+mv -- "$stage/previous" .release-prev
+
+trap 'trap - ERR; restore || echo "自动回滚失败" >&2; exit 1' ERR
+mv -f -- "$stage/report-api.jar" "$stage/BUILD_INFO.txt" .
+rm -rf -- static
+mv -- "$stage/static" static
+systemctl restart "$service"
 EOF
 
 log "上传产物到 $TARGET_USER@$TARGET_HOST"
@@ -140,7 +176,15 @@ scp -q "$TMP/remote_deploy.sh" "$TARGET_USER@$TARGET_HOST:/tmp/remote_deploy.sh"
 
 # ---------------------------------------------------------------- 4. 切换并重启
 log "备份旧包、切换产物并重启服务"
-ssh "$TARGET_USER@$TARGET_HOST" "sudo -n bash /tmp/remote_deploy.sh" \
+REMOTE_DEPLOY="sudo -n bash /tmp/remote_deploy.sh '$APP_DIR' '$SERVICE' '$TARGET_USER'"
+rollback_release() {
+  if ssh "$TARGET_USER@$TARGET_HOST" "$REMOTE_DEPLOY rollback"; then
+    die "$1，已恢复上一版前后端"
+  fi
+  die "$1，自动回滚失败"
+}
+
+ssh "$TARGET_USER@$TARGET_HOST" "$REMOTE_DEPLOY" \
   || die "远程部署失败（需要免密 sudo，或查看 $APP_DIR/logs/app.log）"
 
 # ---------------------------------------------------------------- 5. 健康检查
@@ -156,24 +200,21 @@ for i in $(seq 1 30); do
 done
 
 if [[ "$ok" -eq 0 ]]; then
-  warn "后端未就绪，回滚到上一个版本"
-  ssh "$TARGET_USER@$TARGET_HOST" \
-    "sudo -n bash -c 'cd $APP_DIR && test -f report-api.prev.jar && cp -f report-api.prev.jar report-api.jar && systemctl restart $SERVICE'"
-  die "部署失败，已尝试回滚；请检查 $APP_DIR/logs/app.log"
+  rollback_release "后端未就绪"
 fi
 
-if curl -fsS -o /dev/null --max-time 5 "http://$TARGET_HOST:$WEB_PORT/"; then
-  echo "    前端可访问（$WEB_PORT）"
-else
-  warn "前端 $WEB_PORT 未响应，请检查 nginx"
+if ! curl -fsS -o /dev/null --max-time 5 "http://$TARGET_HOST:$WEB_PORT/"; then
+  rollback_release "前端入口不可访问"
+fi
+if [[ -n "$FE_ENTRY" ]] && ! curl -fsS -o /dev/null --max-time 5 "http://$TARGET_HOST:$WEB_PORT/$FE_ENTRY"; then
+  rollback_release "前端入口资源不可访问"
 fi
 
-REMOTE_SHA="$(ssh "$TARGET_USER@$TARGET_HOST" "sha256sum $APP_DIR/report-api.jar" | cut -d' ' -f1)"
-if [[ "$REMOTE_SHA" == "$JAR_SHA" ]]; then
-  echo "    产物校验一致（$JAR_SHA）"
-else
-  die "上传产物与本地不一致：local=$JAR_SHA remote=$REMOTE_SHA"
+if ! REMOTE_SHA=$(ssh "$TARGET_USER@$TARGET_HOST" "sha256sum '$APP_DIR/report-api.jar'" | cut -d' ' -f1) ||
+   [[ "$REMOTE_SHA" != "$JAR_SHA" ]]; then
+  rollback_release "远端后端产物校验失败"
 fi
+echo "    产物校验一致（$JAR_SHA）"
 
 log "完成：$COMMIT → $TARGET_HOST"
-echo "    回滚：ssh $TARGET_USER@$TARGET_HOST 'sudo cp -f $APP_DIR/report-api.prev.jar $APP_DIR/report-api.jar && sudo systemctl restart $SERVICE'"
+printf '    回滚：ssh %s "%s rollback"\n' "$TARGET_USER@$TARGET_HOST" "$REMOTE_DEPLOY"
