@@ -32,6 +32,9 @@ class ConcurrentWorkflowRegressionTest {
         ReflectionTestUtils.setField(service,"rptTaskAssignMapper",assignments);
         ReflectionTestUtils.setField(service,"processLog",log);
         ReflectionTestUtils.setField(service,"qualityReportService",mock(QualityReportService.class));
+        var tasks = mock(RptTaskMapper.class);
+        ReflectionTestUtils.setField(service,"rptTaskMapper",tasks);
+        when(tasks.selectById(1L)).thenReturn(new RptTask());
         row.setTaskId(1L);
         row.setFillUserId(2L);
         row.setStatus(0);
@@ -104,7 +107,16 @@ class ConcurrentWorkflowRegressionTest {
     }
 
     @Test
-    @Disabled("提交仅校验草稿状态，没有核对任务截止时间，可能计入逾期数据")
+    void deadlineBoundaryIsInclusive() {
+        var task = new RptTask();
+        var deadline = java.time.LocalDateTime.of(2026, 1, 1, 12, 0);
+        task.setFillDeadline(deadline);
+        assertThatCode(() -> RptTaskDataService.assertSubmissionDeadline(task, deadline)).doesNotThrowAnyException();
+        assertThatThrownBy(() -> RptTaskDataService.assertSubmissionDeadline(task, deadline.plusNanos(1)))
+                .hasMessageContaining("截止");
+    }
+
+    @Test
     void submissionChecksCurrentDeadline() {
         var tasks = mock(RptTaskMapper.class);
         var task = new RptTask();

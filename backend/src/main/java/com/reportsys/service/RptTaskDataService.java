@@ -149,6 +149,10 @@ public class RptTaskDataService {
         if (taskData.getStatus() != null && taskData.getStatus() == 1) throw new RuntimeException("数据已提交，请勿重复提交");
         if (StrUtil.isBlank(taskData.getDataJson())) throw new RuntimeException("填报数据不能为空");
 
+        RptTask task = rptTaskMapper.selectById(taskData.getTaskId());
+        if (task == null) throw new RuntimeException("任务不存在");
+        assertSubmissionDeadline(task, LocalDateTime.now());
+
         // 并发修复（审计 P0-2）：用「条件更新」原子抢占，替代 check-then-act。
         // 只在 status 仍为草稿(0) 时更新，影响行数为 0 说明已被并发请求提交过。
         LocalDateTime now = LocalDateTime.now();
@@ -299,6 +303,7 @@ public class RptTaskDataService {
         // 缺陷修复：一级审核（通过/驳回）原先完全不写流转轨迹，
         // 时间线上看不到“谁在什么时候因为什么驳回”，审计链断了。
         boolean pass = auditStatus != null && auditStatus == 1;
+        processLog.clearReviewTodos(taskData.getTaskId(), dataId);
         processLog.log(taskData.getTaskId(), dataId, "AUDIT",
                 pass ? "审核通过" : "审核驳回", pass ? "PASS" : "REJECT", auditUserId, auditComment);
     }
@@ -508,9 +513,7 @@ public class RptTaskDataService {
             throw new RuntimeException("任务非填报中状态，无法导入");
         }
         // ③ 不得晚于填报截止时间
-        if (task.getFillDeadline() != null && LocalDateTime.now().isAfter(task.getFillDeadline())) {
-            throw new RuntimeException("已超过填报截止时间，无法导入");
-        }
+        assertSubmissionDeadline(task, LocalDateTime.now());
         // ④ 已审核通过的数据不允许被导入覆盖
         RptTaskData exist = rptTaskDataMapper.selectOne(
                 Wrappers.<RptTaskData>lambdaQuery()
@@ -560,6 +563,10 @@ public class RptTaskDataService {
             rptTemplateMapper.updateById(template);
         }
 
+        RptTask currentTask = rptTaskMapper.selectById(taskId);
+        if (currentTask == null) throw new RuntimeException("任务不存在");
+        assertSubmissionDeadline(currentTask, LocalDateTime.now());
+
         int affected;
         try {
             affected = writeInBatches(template, fields, dbRows);
@@ -604,6 +611,7 @@ public class RptTaskDataService {
             rptTaskAssignMapper.updateById(assign);
         }
 
+        processLog.replaceReviewTodos(taskId, data.getId(), userId, false);
         processLog.log(taskId, data.getId(), "EXCEL_IMPORT", "Excel 导入入库", "PASS", userId,
                 "导入 " + dbRows.size() + " 行，写入 " + affected + " 行到 " + materializeService.resolveTable(template));
 
@@ -691,6 +699,12 @@ public class RptTaskDataService {
                 rptTaskDataMapper.updateById(data);
             }
         } catch (Exception ignored) {
+        }
+    }
+
+    static void assertSubmissionDeadline(RptTask task, LocalDateTime now) {
+        if (task.getFillDeadline() != null && now.isAfter(task.getFillDeadline())) {
+            throw new RuntimeException("任务已截止，无法提交");
         }
     }
 
@@ -847,6 +861,8 @@ public class RptTaskDataService {
                             .set(RptTaskData::getAuditStatus, 2)
                             .eq(RptTaskData::getId, dataId));
         }
+        if (pass) processLog.replaceReviewTodos(data.getTaskId(), dataId, data.getFillUserId(), true);
+        else processLog.clearReviewTodos(data.getTaskId(), dataId);
         processLog.log(data.getTaskId(), dataId, "DEPT_AUDIT", "部门审核", pass ? "PASS" : "REJECT", auditorId, comment);
     }
 
@@ -891,6 +907,7 @@ public class RptTaskDataService {
                             .set(RptTaskData::getSubmitTime, null)
                             .eq(RptTaskData::getId, dataId));
         }
+        processLog.clearReviewTodos(data.getTaskId(), dataId);
         processLog.log(data.getTaskId(), dataId, "TASK_AUDIT", "任务方审核", pass ? "PASS" : "REJECT", auditorId, comment);
     }
 
@@ -933,6 +950,7 @@ public class RptTaskDataService {
                                 .set(RptTaskData::getTaskAuditTime, null)
                                 .set(RptTaskData::getTaskAuditComment, "")
                                 .eq(RptTaskData::getId, dataId));
+                processLog.clearReviewTodos(taskId, dataId);
                 updated++;
             }
         }

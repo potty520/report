@@ -36,11 +36,21 @@ class ApprovalMessagesRegressionTest {
     }
 
     @Test
-    @Disabled("提交仅记录轨迹，没有给审核人创建待办，可能延误审核")
     void submissionCreatesReviewerTodo() {
         when(jdbc.queryForList(contains("assign_type = 'AUDIT'"),eq(Long.class),eq(1L))).thenReturn(List.of(4L));
         log.log(1L,2L,"SUBMIT","提交","SUBMIT",3L,"");
         verify(jdbc).update(startsWith("INSERT INTO sys_message"),eq(4L),anyString(),anyString(),eq("TODO"),eq(1L),eq(2L));
+    }
+
+    @Test
+    void reviewTodoReplacementClearsPreviousStageAndDeduplicatesRecipients() {
+        when(jdbc.queryForList(contains("assign_type = 'AUDIT'"),eq(Long.class),eq(1L)))
+                .thenReturn(List.of(3L,4L,4L));
+        log.replaceReviewTodos(1L,2L,3L,true);
+        var ordered = inOrder(jdbc);
+        ordered.verify(jdbc).update(startsWith("DELETE FROM sys_message"),eq(1L),eq(2L),eq("待部门审核"),eq("待任务方审核"));
+        ordered.verify(jdbc).update(startsWith("INSERT INTO sys_message"),eq(4L),eq("待任务方审核"),anyString(),eq("TODO"),eq(1L),eq(2L));
+        verify(jdbc,times(1)).update(startsWith("INSERT INTO sys_message"),anyLong(),anyString(),anyString(),eq("TODO"),eq(1L),eq(2L));
     }
 
     @Test

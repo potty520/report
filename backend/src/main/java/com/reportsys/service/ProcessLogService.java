@@ -28,7 +28,35 @@ public class ProcessLogService {
         } catch (Exception ignored) {
             // 轨迹记录失败不应影响主流程
         }
+        if ("SUBMIT".equals(nodeCode) && "SUBMIT".equals(action)) {
+            replaceReviewTodos(taskId, dataId, operatorId, false);
+        }
         notifyByAction(taskId, dataId, nodeCode, action, operatorId, comment);
+    }
+
+    private static final String DEPARTMENT_REVIEW = "待部门审核";
+    private static final String FINAL_REVIEW = "待任务方审核";
+
+    void clearReviewTodos(Long taskId, Long dataId) {
+        jdbcTemplate.update("DELETE FROM sys_message WHERE biz_task_id = ? AND data_id = ? "
+                + "AND msg_type = 'TODO' AND title IN (?, ?)", taskId, dataId, DEPARTMENT_REVIEW, FINAL_REVIEW);
+    }
+
+    void replaceReviewTodos(Long taskId, Long dataId, Long fillUserId, boolean finalReview) {
+        clearReviewTodos(taskId, dataId);
+        // 两级审核沿用同一个 AUDIT 分派规则，按人员及部门展开后合并。
+        var reviewers = jdbcTemplate.queryForList(
+                "SELECT DISTINCT u.id FROM rpt_task_assign a JOIN sys_user u "
+                        + "ON (u.id = a.user_id OR u.dept_id = a.dept_id) "
+                        + "WHERE a.task_id = ? AND assign_type = 'AUDIT' AND u.status = 1",
+                Long.class, taskId);
+        String title = finalReview ? FINAL_REVIEW : DEPARTMENT_REVIEW;
+        String content = "任务「" + taskName(taskId) + "」：" + title;
+        for (Long reviewer : new java.util.LinkedHashSet<>(reviewers)) {
+            if (!java.util.Objects.equals(fillUserId, reviewer)) {
+                insertMessage(reviewer, title, content, "TODO", taskId, dataId);
+            }
+        }
     }
 
     /** 按轨迹动作发送站内消息（模板审核通过、分派、审核通过、入库、补正发起） */
@@ -75,12 +103,9 @@ public class ProcessLogService {
 
     private void insertMessage(Long userId, String title, String content, String type, Long taskId, Long dataId) {
         if (userId == null) return;
-        try {
-            jdbcTemplate.update("INSERT INTO sys_message (user_id, title, content, msg_type, biz_task_id, data_id, "
+        jdbcTemplate.update("INSERT INTO sys_message (user_id, title, content, msg_type, biz_task_id, data_id, "
                             + "read_flag, create_time) VALUES (?,?,?,?,?,?,0,NOW())",
-                    userId, title, StrUtil.maxLength(content, 500), type, taskId, dataId);
-        } catch (Exception ignored) {
-        }
+                userId, title, StrUtil.maxLength(content, 500), type, taskId, dataId);
     }
 
     private String lookupName(Long userId) {
