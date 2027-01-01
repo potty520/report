@@ -244,6 +244,7 @@ public class RptTemplateService {
      */
     @Transactional
     public Long add(RptTemplate template, List<RptTemplateField> fields) {
+        DialectSupport.validateFieldTypes(fields);
         RptTemplate exist = rptTemplateMapper.selectOne(
                 Wrappers.<RptTemplate>lambdaQuery().eq(RptTemplate::getTemplateCode, template.getTemplateCode()));
         if (exist != null) throw new RuntimeException("模板编码已存在");
@@ -291,6 +292,7 @@ public class RptTemplateService {
      */
     @Transactional
     public void update(RptTemplate template, List<RptTemplateField> fields) {
+        DialectSupport.validateFieldTypes(fields);
         if (template.getId() == null) throw new RuntimeException("模板ID不能为空");
         // 周期取值统一校验；仅在前端显式传了周期时校验（PUT 局部更新场景）
         if (template.getFillingCycle() != null) {

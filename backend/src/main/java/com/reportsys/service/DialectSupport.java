@@ -6,6 +6,8 @@ import com.reportsys.model.RptTemplateField;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.Locale;
 
 /**
  * 多方言支持：把"物化建表 / 写入业务库"的 SQL 生成与 JDBC 连接信息按数据库类型隔离。
@@ -88,9 +90,25 @@ public final class DialectSupport {
                 : "`" + identifier.replace("`", "") + "`";
     }
 
+    private static final Set<String> FIELD_TYPES = Set.of(
+            "VARCHAR", "STRING", "TEXT", "CLOB", "INT", "INTEGER", "BIGINT", "LONG",
+            "NUMBER", "NUMERIC", "DECIMAL", "DOUBLE", "FLOAT", "DATE", "DATETIME", "TIMESTAMP");
+
+    static void validateFieldTypes(List<RptTemplateField> fields) {
+        if (fields == null) return;
+        for (RptTemplateField field : fields) {
+            String type = field.getFieldType();
+            // 保留既有的空类型默认值与附件字段默认类型。
+            if (!StrUtil.isBlank(type) && !FIELD_TYPES.contains(type.trim().toUpperCase(Locale.ROOT))) {
+                throw new IllegalArgumentException("字段 [" + field.getFieldCode() + "] "
+                        + StrUtil.nullToEmpty(field.getFieldName()) + " 的类型不受支持: " + type);
+            }
+        }
+    }
+
     /** 字段类型映射（同时兼容历史/前端的 string、number、date 等别名） */
     public static String columnType(Dialect dialect, String fieldType, Integer length) {
-        String type = StrUtil.isBlank(fieldType) ? "VARCHAR" : fieldType.trim().toUpperCase();
+        String type = StrUtil.isBlank(fieldType) ? "VARCHAR" : fieldType.trim().toUpperCase(Locale.ROOT);
         int len = (length == null || length <= 0) ? 255 : length;
         switch (type) {
             case "STRING":
@@ -118,11 +136,13 @@ public final class DialectSupport {
             case "TIMESTAMP":
                 // PostgreSQL 没有 DATETIME 类型（报 type "datetime" does not exist），必须用 TIMESTAMP
                 return (dialect == Dialect.MYSQL || dialect == Dialect.CIRRODATA) ? "DATETIME" : "TIMESTAMP";
-            default:
+            case "VARCHAR":
                 if (dialect == Dialect.ORACLE) {
                     return len > 4000 ? "CLOB" : "VARCHAR2(" + len + ")";
                 }
                 return "VARCHAR(" + Math.min(len, 8000) + ")";
+            default:
+                throw new IllegalArgumentException("不支持的字段类型: " + fieldType);
         }
     }
 
@@ -152,6 +172,7 @@ public final class DialectSupport {
 
     /** 物化建表语句 */
     public static String createTable(Dialect dialect, String dbName, String table, List<RptTemplateField> fields) {
+        validateFieldTypes(fields);
         StringBuilder sb = new StringBuilder("CREATE TABLE ").append(tableRef(dialect, dbName, table)).append(" (");
         List<String> keys = new ArrayList<>();
         boolean first = true;

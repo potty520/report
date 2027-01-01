@@ -85,6 +85,8 @@ public class RptTaskDataService {
             throw new RuntimeException("已超过填报截止时间");
         }
 
+        validateDraftKeys(taskData.getDataJson(), materializeService.fields(task.getTemplateId()));
+
         // 查找已有填报数据
         RptTaskData existData = rptTaskDataMapper.selectOne(
                 Wrappers.<RptTaskData>lambdaQuery()
@@ -692,6 +694,36 @@ public class RptTaskDataService {
         }
     }
 
+    private void validateDraftKeys(String json, List<RptTemplateField> fields) {
+        List<RptTemplateField> keys = fields.stream()
+                .filter(field -> Integer.valueOf(1).equals(field.getIsKey())).toList();
+        if (keys.isEmpty()) return;
+        JsonNode data;
+        try {
+            data = objectMapper.readTree(StrUtil.blankToDefault(json, "{}"));
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalArgumentException("填报数据不是合法 JSON", e);
+        }
+        List<JsonNode> rows = new ArrayList<>();
+        if (data.isArray() && !data.isEmpty()) data.forEach(rows::add);
+        else rows.add(data);
+        for (int i = 0; i < rows.size(); i++) {
+            for (RptTemplateField field : keys) {
+                JsonNode value = fieldValue(rows.get(i), field);
+                if (value == null || value.isNull() || StrUtil.isBlank(value.asText())) {
+                    throw new IllegalArgumentException("第 " + (i + 1) + " 行主键 [" +
+                            StrUtil.blankToDefault(field.getFieldName(), field.getFieldCode()) + "] 为空");
+                }
+            }
+        }
+    }
+
+    private JsonNode fieldValue(JsonNode row, RptTemplateField field) {
+        JsonNode value = field.getFieldCode() == null ? null : row.get(field.getFieldCode());
+        return (value == null || value.isNull()) && field.getFieldName() != null
+                ? row.get(field.getFieldName()) : value;
+    }
+
     private List<Map<String, Object>> parseDataJson(String json, List<RptTemplateField> fields) {
         List<Map<String, Object>> rows = new ArrayList<>();
         if (StrUtil.isBlank(json)) return rows;
@@ -713,10 +745,7 @@ public class RptTaskDataService {
         for (RptTemplateField field : fields) {
             String column = DialectSupport.columnName(field);
             if (column == null) continue;
-            JsonNode value = field.getFieldCode() == null ? null : node.get(field.getFieldCode());
-            if (value == null || value.isNull()) {
-                value = field.getFieldName() == null ? null : node.get(field.getFieldName());
-            }
+            JsonNode value = fieldValue(node, field);
             String text = (value == null || value.isNull()) ? null : value.asText();
             row.put(column, MaterializeService.convertValue(field.getFieldType(), text));
         }
@@ -735,7 +764,7 @@ public class RptTaskDataService {
                     break;
                 }
             }
-            if ((field.getIsRequired() != null && field.getIsRequired() == 1) && StrUtil.isBlank(value)) {
+            if ((Integer.valueOf(1).equals(field.getIsRequired()) || Integer.valueOf(1).equals(field.getIsKey())) && StrUtil.isBlank(value)) {
                 throw new RuntimeException("必填列 [" + field.getFieldName() + "] 为空");
             }
             row.put(column, MaterializeService.convertValue(field.getFieldType(), value));

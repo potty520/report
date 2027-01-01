@@ -69,17 +69,38 @@ class TaskLifecycleTest {
     }
 
     private void saveDraft() {
+        saveDraft(null, List.of());
+    }
+
+    private void saveDraft(String json, List<RptTemplateField> fields) {
         var fills = new RptTaskDataService();
         var auth = mock(AuthzService.class);
         when(auth.requireUserId()).thenReturn(2L);
         ReflectionTestUtils.setField(fills,"authz",auth);
         ReflectionTestUtils.setField(fills,"rptTaskMapper",tasks);
         ReflectionTestUtils.setField(fills,"rptTaskDataMapper",mock(RptTaskDataMapper.class));
+        var materialize = mock(MaterializeService.class);
+        when(materialize.fields(4L)).thenReturn(fields);
+        task.setTemplateId(4L);
+        ReflectionTestUtils.setField(fills,"materializeService",materialize);
         var data = new RptTaskData();
+        data.setDataJson(json);
         data.setFillUserId(2L);
         data.setTaskId(8L);
         fills.fillData(data);
         assertThat(data.getStatus()).isZero();
+    }
+
+    @Test
+    void saveRejectsWhitespaceKey() {
+        task.setStatus(2);
+        var key = new RptTemplateField();
+        key.setFieldCode("item");
+        key.setFieldName("项目");
+        key.setIsKey(1);
+        assertThatThrownBy(() -> saveDraft("[{\"item\":\"   \"}]", List.of(key)))
+                .hasMessageContaining("第 1 行").hasMessageContaining("项目");
+        saveDraft("[{\"item\":\"A001\"}]", List.of(key));
     }
 
     @Test

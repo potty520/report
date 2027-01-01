@@ -12,7 +12,7 @@
 
     <groupId>com.reportsys</groupId>
     <artifactId>report-system</artifactId>
-    <version>2.4.0</version>
+    <version>2.4.1</version>
     <packaging>${packaging.type}</packaging>
     <name>report-system</name>
     <description>填报系统 - 含授权系统和组织架构管理</description>

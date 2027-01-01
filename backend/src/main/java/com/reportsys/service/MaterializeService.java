@@ -80,6 +80,7 @@ public class MaterializeService {
      */
     public String ensureTable(RptTemplate template, List<RptTemplateField> fields, boolean recreate) {
         if (fields == null || fields.isEmpty()) throw new RuntimeException("模板没有字段，无法物化");
+        DialectSupport.validateFieldTypes(fields);
         RptDatasource ds = resolveDatasource(template);
         DialectSupport.Dialect dialect = DialectSupport.of(ds.getDsType());
         String table = resolveTable(template);

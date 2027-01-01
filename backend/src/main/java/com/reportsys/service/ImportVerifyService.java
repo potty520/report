@@ -45,7 +45,7 @@ public class ImportVerifyService {
                 String name = str(f.get("fieldName"));
                 Object v = row.get(code) != null ? row.get(code) : row.get(name);
                 String text = v == null ? "" : String.valueOf(v).trim();
-                if (intOf(f.get("isRequired")) == 1 && text.isEmpty()) {
+                if ((intOf(f.get("isRequired")) == 1 || intOf(f.get("isKey")) == 1) && StrUtil.isBlank(text)) {
                     stage1.add(err(i + 1, name, "必填项为空"));
                     continue;
                 }

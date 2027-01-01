@@ -60,13 +60,11 @@ class TemplateRulesTest {
     }
 
     @Test
-    @Disabled("空主键未勾选必填时，单行预校验放行")
     void keyRejectsBlankEvenWhenRequiredFlagIsOff() {
         assertThat(validate("VARCHAR",8,0,1,"")).containsEntry("passed",false);
     }
 
     @Test
-    @Disabled("模板保存未校验字段类型白名单")
     void templateRejectsUnsupportedFieldType() {
         RptTemplateService service = new RptTemplateService();
         ReflectionTestUtils.setField(service,"rptTemplateMapper",mock(RptTemplateMapper.class));
@@ -78,6 +76,32 @@ class TemplateRulesTest {
         field.setFieldType("NOT_A_TYPE");
         assertThatThrownBy(() -> service.add(template,List.of(field))).isInstanceOf(RuntimeException.class)
                 .hasMessageContaining("类型");
+    }
+
+    @Test
+    void acceptedFieldTypes() {
+        for (String type : List.of("VARCHAR", "string", "TEXT", "CLOB", "INT", "INTEGER",
+                "BIGINT", "LONG", "NUMBER", "NUMERIC", "DECIMAL", "DOUBLE", "FLOAT", "DATE", "DATETIME", "TIMESTAMP")) {
+            var field = new RptTemplateField();
+            field.setFieldType(type);
+            DialectSupport.validateFieldTypes(List.of(field));
+            assertThat(DialectSupport.columnType(DialectSupport.Dialect.MYSQL, type, 32)).isNotBlank();
+        }
+    }
+
+    @Test
+    void materializationRejectsInvalidLegacyTypeBeforeDatasourceAccess() {
+        var field = new RptTemplateField();
+        field.setFieldCode("item");
+        field.setFieldType("NOT_A_TYPE");
+        assertThatThrownBy(() -> new MaterializeService().ensureTable(new RptTemplate(), List.of(field), true))
+                .hasMessageContaining("item").hasMessageContaining("NOT_A_TYPE");
+    }
+
+    @Test
+    void nonblankKeyAndOptionalBlankPass() {
+        assertThat(validate("VARCHAR",8,0,1,"A001")).containsEntry("passed",true);
+        assertThat(validate("VARCHAR",8,0,0," ")).containsEntry("passed",true);
     }
 
     @ParameterizedTest
